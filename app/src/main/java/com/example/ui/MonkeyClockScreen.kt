@@ -2,7 +2,14 @@ package com.example.ui
 
 import android.app.Activity
 import android.view.WindowManager
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -16,10 +23,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -33,13 +41,18 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.BatterySaver
+import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Mood
 import androidx.compose.material.icons.rounded.PanTool
+import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Stairs
+import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.VoiceOverOff
 import androidx.compose.material.icons.rounded.WbSunny
 import androidx.compose.material.icons.rounded.WbTwilight
 import androidx.compose.material3.Icon
@@ -51,21 +64,25 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -109,7 +126,7 @@ fun MonkeyClockScreen(viewModel: ClockViewModel) {
 
   Scaffold(
     contentWindowInsets = WindowInsets(0, 0, 0, 0),
-    containerColor = palette.skyTop,
+    containerColor = palette.skyFallback,
   ) { innerPadding ->
     Box(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
       JungleStageBackground(
@@ -118,9 +135,7 @@ fun MonkeyClockScreen(viewModel: ClockViewModel) {
         modifier = Modifier.fillMaxSize(),
       )
 
-      BoxWithConstraints(
-        modifier = Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding(),
-      ) {
+      BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val isWide = maxWidth >= 640.dp && maxWidth > maxHeight
 
         if (isWide) {
@@ -142,6 +157,9 @@ fun MonkeyClockScreen(viewModel: ClockViewModel) {
             onToggleBatterySaver = {
               viewModel.setBatterySaver(!uiState.settings.batterySaverEnabled)
             },
+            onSpeakHourNow = { viewModel.announceCurrentHour(forceEnableIfOff = true) },
+            onStopSpeech = viewModel::stopHourlySpeech,
+            onCycleTheme = viewModel::cycleEnvironmentMode,
             onOpenSettings = { showSettings = true },
           )
         } else {
@@ -163,6 +181,9 @@ fun MonkeyClockScreen(viewModel: ClockViewModel) {
             onToggleBatterySaver = {
               viewModel.setBatterySaver(!uiState.settings.batterySaverEnabled)
             },
+            onSpeakHourNow = { viewModel.announceCurrentHour(forceEnableIfOff = true) },
+            onStopSpeech = viewModel::stopHourlySpeech,
+            onCycleTheme = viewModel::cycleEnvironmentMode,
             onOpenSettings = { showSettings = true },
           )
         }
@@ -173,12 +194,16 @@ fun MonkeyClockScreen(viewModel: ClockViewModel) {
   if (showSettings) {
     SettingsBottomSheet(
       settings = uiState.settings,
+      isSpeakingAnnouncement = uiState.isSpeakingAnnouncement,
       onDismiss = { showSettings = false },
       onToggle24Hour = viewModel::setUse24Hour,
       onToggleShowSeconds = viewModel::setShowSeconds,
       onSelectEnvironment = viewModel::setEnvironmentMode,
       onToggleBatterySaver = viewModel::setBatterySaver,
       onToggleSound = viewModel::setSoundEnabled,
+      onToggleHourlySpeech = viewModel::setHourlySpeechEnabled,
+      onSpeakHourNow = { viewModel.announceCurrentHour(forceEnableIfOff = true) },
+      onStopSpeech = viewModel::stopHourlySpeech,
       onToggleKeepScreenOn = viewModel::setKeepScreenOn,
     )
   }
@@ -192,85 +217,95 @@ private fun PhonePortraitLayout(
   onTriggerReaction: (MonkeyReaction) -> Unit,
   onSelectHour: (Int?) -> Unit,
   onToggleBatterySaver: () -> Unit,
+  onSpeakHourNow: () -> Unit,
+  onStopSpeech: () -> Unit,
+  onCycleTheme: () -> Unit,
   onOpenSettings: () -> Unit,
 ) {
-  Column(
-    modifier = Modifier.fillMaxSize().padding(bottom = 12.dp),
-    horizontalAlignment = Alignment.CenterHorizontally,
-  ) {
-    TopStatusBar(
-      state = state,
-      palette = palette,
-      onToggleBatterySaver = onToggleBatterySaver,
-      onOpenSettings = onOpenSettings,
-      modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-    )
+  val density = LocalDensity.current
+  val statusTopPx = WindowInsets.statusBars.getTop(density).toFloat()
+  val navBottomPx = WindowInsets.navigationBars.getBottom(density).toFloat()
+  var topHeaderHeightPx by remember { mutableIntStateOf(0) }
+  var bottomControlsHeightPx by remember { mutableIntStateOf(0) }
 
-    ClockDisplayCard(
-      state = state,
-      palette = palette,
-      onResetToLive = { onSelectHour(null) },
-      modifier = Modifier.fillMaxWidth().widthIn(max = 520.dp).padding(horizontal = 16.dp),
-    )
-
-    Spacer(modifier = Modifier.height(8.dp))
-
-    MonkeySpeechBubble(
-      text = state.speechBubbleText ?: state.activeScenario.subtitle,
-      palette = palette,
-      modifier = Modifier.padding(horizontal = 24.dp),
-    )
-
-    // Hero Monkey Stage
-    Box(
-      modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 12.dp),
-      contentAlignment = Alignment.Center,
-    ) {
-      MonkeyCharacterStage(
-        scenario = state.activeScenario.id,
-        reaction = state.activeReaction,
-        batterySaver = state.settings.batterySaverEnabled,
-        contentDescriptionText = stringResource(R.string.cd_monkey_character),
-        onTapMonkey = onTapMonkey,
-        modifier = Modifier.fillMaxSize(),
-      )
-    }
-
-    // Active Scenario Title Badge
-    Surface(
-      shape = RoundedCornerShape(999.dp),
-      color = palette.cardSurface,
-      border = BorderStroke(1.dp, palette.cardBorder),
-      modifier = Modifier.padding(horizontal = 16.dp),
-    ) {
-      Text(
-        text = "${state.activeScenario.hour12} O'Clock · ${state.activeScenario.title}",
-        style = MaterialTheme.typography.titleMedium,
-        fontWeight = FontWeight.Bold,
-        color = palette.primaryText,
-        textAlign = TextAlign.Center,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
-        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
-      )
-    }
-
-    Spacer(modifier = Modifier.height(10.dp))
-
-    QuickReactionRow(
-      palette = palette,
-      activeReaction = state.activeReaction,
-      onTriggerReaction = onTriggerReaction,
-    )
-
-    Spacer(modifier = Modifier.height(10.dp))
-
-    ScenarioPickerStrip(
-      activeHour12 = state.activeScenario.hour12,
+  Box(modifier = Modifier.fillMaxSize()) {
+    // Full-screen hero stage so monkey can walk, sail, jump from hills, and bounce off trees edge-to-edge
+    MonkeyCharacterStage(
+      scenario = state.activeScenario.id,
+      timePeriod = state.timePeriod,
       isPreviewing = state.isPreviewing,
-      palette = palette,
-      onSelectHour = onSelectHour,
+      reaction = state.activeReaction,
+      reactionNonce = state.reactionNonce,
+      heroLighting = palette.heroLighting,
+      batterySaver = state.settings.batterySaverEnabled,
+      contentDescriptionText = stringResource(R.string.cd_monkey_character),
+      onTapMonkey = onTapMonkey,
+      topClearancePx = statusTopPx + topHeaderHeightPx,
+      bottomClearancePx = navBottomPx + bottomControlsHeightPx,
+      modifier = Modifier.fillMaxSize(),
     )
+
+    Column(
+      modifier = Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(bottom = 10.dp),
+      horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+      Column(
+        modifier = Modifier.fillMaxWidth().onSizeChanged { topHeaderHeightPx = it.height },
+        horizontalAlignment = Alignment.CenterHorizontally,
+      ) {
+        TopStatusBar(
+          state = state,
+          palette = palette,
+          onToggleBatterySaver = onToggleBatterySaver,
+          onSpeakHourNow = onSpeakHourNow,
+          onStopSpeech = onStopSpeech,
+          onCycleTheme = onCycleTheme,
+          onOpenSettings = onOpenSettings,
+          modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+        )
+
+        ClockDisplayCard(
+          state = state,
+          palette = palette,
+          onResetToLive = { onSelectHour(null) },
+          modifier = Modifier.fillMaxWidth().widthIn(max = 460.dp).padding(horizontal = 20.dp),
+        )
+      }
+
+      // Open scenic play stage (speech bubble floats cleanly near top without changing stage bounds)
+      Box(
+        modifier = Modifier.weight(1f).fillMaxWidth(),
+        contentAlignment = Alignment.TopCenter,
+      ) {
+        MonkeySpeechBubble(
+          text = state.speechBubbleText,
+          palette = palette,
+          isSpeakingAnnouncement = state.isSpeakingAnnouncement,
+          onStopSpeech = onStopSpeech,
+          modifier = Modifier.padding(top = 10.dp, start = 20.dp, end = 20.dp),
+        )
+      }
+
+      Column(
+        modifier = Modifier.fillMaxWidth().onSizeChanged { bottomControlsHeightPx = it.height },
+        horizontalAlignment = Alignment.CenterHorizontally,
+      ) {
+        QuickReactionRow(
+          palette = palette,
+          activeReaction = state.activeReaction,
+          onTriggerReaction = onTriggerReaction,
+        )
+
+        Spacer(modifier = Modifier.height(8.dp))
+
+        ScenarioPickerStrip(
+          activeHour12 = state.activeScenario.hour12,
+          isPreviewing = state.isPreviewing,
+          palette = palette,
+          onSelectHour = onSelectHour,
+        )
+      }
+    }
   }
 }
 
@@ -282,45 +317,61 @@ private fun TabletLandscapeLayout(
   onTriggerReaction: (MonkeyReaction) -> Unit,
   onSelectHour: (Int?) -> Unit,
   onToggleBatterySaver: () -> Unit,
+  onSpeakHourNow: () -> Unit,
+  onStopSpeech: () -> Unit,
+  onCycleTheme: () -> Unit,
   onOpenSettings: () -> Unit,
 ) {
+  var leftBottomHeightPx by remember { mutableIntStateOf(0) }
+
   Row(
-    modifier = Modifier.fillMaxSize().padding(horizontal = 20.dp, vertical = 12.dp),
+    modifier =
+      Modifier.fillMaxSize()
+        .statusBarsPadding()
+        .navigationBarsPadding()
+        .padding(horizontal = 20.dp, vertical = 12.dp),
     horizontalArrangement = Arrangement.spacedBy(20.dp),
   ) {
-    // Left Pane: Interactive Cartoon Monkey Stage
-    Column(
-      modifier = Modifier.weight(1f).fillMaxHeight(),
-      horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
+    // Left Pane: Full-height scenic stage so hero can roam, sail, jump, and tree-bounce freely
+    Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+      MonkeyCharacterStage(
+        scenario = state.activeScenario.id,
+        timePeriod = state.timePeriod,
+        isPreviewing = state.isPreviewing,
+        reaction = state.activeReaction,
+        reactionNonce = state.reactionNonce,
+        heroLighting = palette.heroLighting,
+        batterySaver = state.settings.batterySaverEnabled,
+        contentDescriptionText = stringResource(R.string.cd_monkey_character),
+        onTapMonkey = onTapMonkey,
+        topClearancePx = 0f,
+        bottomClearancePx = leftBottomHeightPx.toFloat(),
+        modifier = Modifier.fillMaxSize(),
+      )
+
       MonkeySpeechBubble(
-        text = state.speechBubbleText ?: state.activeScenario.subtitle,
+        text = state.speechBubbleText,
         palette = palette,
-        modifier = Modifier.padding(top = 8.dp),
+        isSpeakingAnnouncement = state.isSpeakingAnnouncement,
+        onStopSpeech = onStopSpeech,
+        modifier = Modifier.align(Alignment.TopCenter).padding(top = 12.dp, start = 12.dp, end = 12.dp),
       )
 
       Box(
-        modifier = Modifier.weight(1f).fillMaxWidth(),
-        contentAlignment = Alignment.Center,
+        modifier =
+          Modifier.align(Alignment.BottomCenter)
+            .fillMaxWidth()
+            .onSizeChanged { leftBottomHeightPx = it.height },
       ) {
-        MonkeyCharacterStage(
-          scenario = state.activeScenario.id,
-          reaction = state.activeReaction,
-          batterySaver = state.settings.batterySaverEnabled,
-          contentDescriptionText = stringResource(R.string.cd_monkey_character),
-          onTapMonkey = onTapMonkey,
-          modifier = Modifier.fillMaxSize(),
+        QuickReactionRow(
+          palette = palette,
+          activeReaction = state.activeReaction,
+          onTriggerReaction = onTriggerReaction,
         )
       }
-
-      QuickReactionRow(
-        palette = palette,
-        activeReaction = state.activeReaction,
-        onTriggerReaction = onTriggerReaction,
-      )
     }
 
-    // Right Pane: Clock Card + Scenario Explorer Grid
+    // Right Pane: Clean Clock Card + Scenario Explorer Grid
     Column(
       modifier = Modifier.weight(1f).fillMaxHeight(),
       verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -329,6 +380,9 @@ private fun TabletLandscapeLayout(
         state = state,
         palette = palette,
         onToggleBatterySaver = onToggleBatterySaver,
+        onSpeakHourNow = onSpeakHourNow,
+        onStopSpeech = onStopSpeech,
+        onCycleTheme = onCycleTheme,
         onOpenSettings = onOpenSettings,
         modifier = Modifier.fillMaxWidth(),
       )
@@ -339,58 +393,6 @@ private fun TabletLandscapeLayout(
         onResetToLive = { onSelectHour(null) },
         modifier = Modifier.fillMaxWidth(),
       )
-
-      Surface(
-        shape = RoundedCornerShape(22.dp),
-        color = palette.cardSurface,
-        border = BorderStroke(1.2.dp, palette.cardBorder),
-        modifier = Modifier.fillMaxWidth(),
-      ) {
-        Row(
-          modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-          Column(modifier = Modifier.weight(1f)) {
-            Text(
-              text = "${state.activeScenario.hour12} O'Clock · ${state.activeScenario.title}",
-              style = MaterialTheme.typography.titleLarge,
-              color = palette.primaryText,
-            )
-            Text(
-              text = state.activeScenario.subtitle,
-              style = MaterialTheme.typography.bodyMedium,
-              color = palette.secondaryText,
-            )
-          }
-          if (state.isPreviewing) {
-            Surface(
-              onClick = { onSelectHour(null) },
-              shape = RoundedCornerShape(999.dp),
-              color = palette.accentColor,
-              modifier = Modifier.heightIn(min = 48.dp),
-            ) {
-              Row(
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-              ) {
-                Icon(
-                  imageVector = Icons.Rounded.Refresh,
-                  contentDescription = stringResource(R.string.cd_return_live),
-                  tint = Color(0xFF2B1B17),
-                  modifier = Modifier.size(18.dp),
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(
-                  text = "Live",
-                  style = MaterialTheme.typography.labelLarge,
-                  color = Color(0xFF2B1B17),
-                )
-              }
-            }
-          }
-        }
-      }
 
       LazyVerticalGrid(
         columns = GridCells.Adaptive(minSize = 156.dp),
@@ -417,40 +419,55 @@ private fun TopStatusBar(
   state: MonkeyClockUiState,
   palette: EnvironmentPalette,
   onToggleBatterySaver: () -> Unit,
+  onSpeakHourNow: () -> Unit,
+  onStopSpeech: () -> Unit,
+  onCycleTheme: () -> Unit,
   onOpenSettings: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
+  val cardSurface by animateColorAsState(palette.cardSurface, tween(800), label = "topCardSurface")
+  val cardBorder by animateColorAsState(palette.cardBorder, tween(800), label = "topCardBorder")
+  val accentColor by animateColorAsState(palette.accentColor, tween(800), label = "topAccentColor")
+
   Row(
     modifier = modifier,
     verticalAlignment = Alignment.CenterVertically,
     horizontalArrangement = Arrangement.SpaceBetween,
   ) {
     Surface(
+      onClick = onCycleTheme,
       shape = RoundedCornerShape(999.dp),
-      color = palette.cardSurface,
-      border = BorderStroke(1.dp, palette.cardBorder),
+      color = cardSurface,
+      border =
+        BorderStroke(
+          1.0.dp,
+          Brush.verticalGradient(listOf(palette.cardHighlightBorder, cardBorder)),
+        ),
+      modifier = Modifier.heightIn(min = 48.dp).testTag("theme_cycle_pill"),
     ) {
       Row(
-        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+        modifier = Modifier.padding(horizontal = 13.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
       ) {
         val periodIcon =
           when (state.timePeriod) {
-            TimePeriod.DAWN -> Icons.Rounded.WbTwilight
-            TimePeriod.DAY -> Icons.Rounded.WbSunny
+            TimePeriod.MORNING -> Icons.Rounded.WbTwilight
+            TimePeriod.NOON -> Icons.Rounded.WbSunny
+            TimePeriod.AFTERNOON -> Icons.Rounded.LightMode
             TimePeriod.SUNSET -> Icons.Rounded.WbTwilight
             TimePeriod.NIGHT -> Icons.Rounded.DarkMode
+            TimePeriod.LATE_NIGHT -> Icons.Rounded.Bedtime
           }
         Icon(
           imageVector = periodIcon,
-          contentDescription = null,
-          tint = palette.accentColor,
-          modifier = Modifier.size(18.dp),
+          contentDescription = "Cycle environment theme",
+          tint = accentColor,
+          modifier = Modifier.size(16.dp),
         )
         Spacer(modifier = Modifier.width(6.dp))
         Text(
-          text = "Monkey O'Clock · ${state.timePeriod.label}",
-          style = MaterialTheme.typography.labelLarge,
+          text = state.timePeriod.label,
+          style = MaterialTheme.typography.labelLarge.copy(letterSpacing = 0.25.sp),
           color = palette.primaryText,
         )
       }
@@ -458,12 +475,42 @@ private fun TopStatusBar(
 
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
       Surface(
+        onClick = { if (state.isSpeakingAnnouncement) onStopSpeech() else onSpeakHourNow() },
+        shape = CircleShape,
+        color = if (state.isSpeakingAnnouncement) accentColor else cardSurface,
+        border = BorderStroke(1.0.dp, if (state.isSpeakingAnnouncement) accentColor else cardBorder),
+        modifier = Modifier.testTag("hourly_speech_button"),
+      ) {
+        Box(modifier = Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+          Icon(
+            imageVector =
+              when {
+                state.isSpeakingAnnouncement -> Icons.Rounded.Stop
+                state.settings.hourlySpeechEnabled -> Icons.Rounded.RecordVoiceOver
+                else -> Icons.Rounded.VoiceOverOff
+              },
+            contentDescription =
+              when {
+                state.isSpeakingAnnouncement -> stringResource(R.string.cd_stop_speech)
+                state.settings.hourlySpeechEnabled -> stringResource(R.string.cd_speak_hour)
+                else -> stringResource(R.string.cd_hourly_speech_off)
+              },
+            tint =
+              when {
+                state.isSpeakingAnnouncement -> palette.accentContent
+                state.settings.hourlySpeechEnabled -> accentColor
+                else -> palette.secondaryText
+              },
+            modifier = Modifier.size(20.dp),
+          )
+        }
+      }
+
+      Surface(
         onClick = onToggleBatterySaver,
         shape = CircleShape,
-        color =
-          if (state.settings.batterySaverEnabled) palette.accentColor
-          else palette.cardSurface,
-        border = BorderStroke(1.dp, palette.cardBorder),
+        color = if (state.settings.batterySaverEnabled) accentColor else cardSurface,
+        border = BorderStroke(1.0.dp, cardBorder),
         modifier = Modifier.testTag("quick_battery_saver_button"),
       ) {
         Box(modifier = Modifier.size(48.dp), contentAlignment = Alignment.Center) {
@@ -471,17 +518,17 @@ private fun TopStatusBar(
             imageVector = Icons.Rounded.BatterySaver,
             contentDescription = "Toggle battery saver",
             tint =
-              if (state.settings.batterySaverEnabled) Color(0xFF2B1B17)
+              if (state.settings.batterySaverEnabled) palette.accentContent
               else palette.primaryText,
-            modifier = Modifier.size(22.dp),
+            modifier = Modifier.size(20.dp),
           )
         }
       }
 
       Surface(
         shape = CircleShape,
-        color = palette.cardSurface,
-        border = BorderStroke(1.dp, palette.cardBorder),
+        color = cardSurface,
+        border = BorderStroke(1.0.dp, cardBorder),
       ) {
         IconButton(
           onClick = onOpenSettings,
@@ -491,6 +538,7 @@ private fun TopStatusBar(
             imageVector = Icons.Rounded.Settings,
             contentDescription = stringResource(R.string.cd_settings),
             tint = palette.primaryText,
+            modifier = Modifier.size(20.dp),
           )
         }
       }
@@ -521,32 +569,70 @@ private fun QuickReactionRow(
   ) {
     items(reactions, key = { it.first.name }) { (reaction, icon) ->
       val selected = activeReaction == reaction
+      val interactionSource = remember { MutableInteractionSource() }
+      val isPressed by interactionSource.collectIsPressedAsState()
+
+      val springScale by
+        animateFloatAsState(
+          targetValue =
+            when {
+              isPressed -> 0.89f
+              selected -> 1.06f
+              else -> 1f
+            },
+          animationSpec =
+            spring(
+              dampingRatio = Spring.DampingRatioMediumBouncy,
+              stiffness = 460f,
+            ),
+          label = "reaction_btn_scale_${reaction.name}",
+        )
+
+      val btnColor by
+        animateColorAsState(
+          targetValue = if (selected) palette.accentColor else palette.cardSurface,
+          animationSpec = tween(300),
+          label = "reaction_btn_color_${reaction.name}",
+        )
+
       Surface(
         onClick = { onTriggerReaction(reaction) },
+        interactionSource = interactionSource,
         shape = RoundedCornerShape(999.dp),
-        color = if (selected) palette.accentColor else palette.cardSurface,
+        color = btnColor,
         border =
           BorderStroke(
-            1.2.dp,
-            if (selected) palette.accentColor else palette.cardBorder,
+            width = if (selected) 1.4.dp else 1.0.dp,
+            brush =
+              Brush.verticalGradient(
+                if (selected) listOf(palette.accentColor, palette.accentColor)
+                else listOf(palette.cardHighlightBorder, palette.cardBorder),
+              ),
           ),
-        modifier = Modifier.heightIn(min = 48.dp).testTag("reaction_btn_${reaction.name.lowercase()}"),
+        modifier =
+          Modifier.heightIn(min = 48.dp)
+            .graphicsLayer {
+              scaleX = springScale
+              scaleY = springScale
+            }
+            .testTag("reaction_btn_${reaction.name.lowercase()}"),
       ) {
         Row(
-          modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+          modifier = Modifier.padding(horizontal = 13.dp, vertical = 9.dp),
           verticalAlignment = Alignment.CenterVertically,
         ) {
-          val tint = if (selected) Color(0xFF2B1B17) else palette.primaryText
+          val tint = if (selected) palette.accentContent else palette.primaryText
           Icon(
             imageVector = icon,
             contentDescription = null,
             tint = tint,
             modifier = Modifier.size(16.dp),
           )
-          Spacer(modifier = Modifier.width(6.dp))
+          Spacer(modifier = Modifier.width(5.dp))
           Text(
             text = reaction.label,
-            style = MaterialTheme.typography.labelLarge,
+            style = MaterialTheme.typography.labelLarge.copy(letterSpacing = 0.2.sp),
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
             color = tint,
           )
         }

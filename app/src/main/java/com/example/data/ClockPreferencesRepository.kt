@@ -24,6 +24,7 @@ class ClockPreferencesRepository(private val context: Context) {
     val ENVIRONMENT_MODE = stringPreferencesKey("environment_mode")
     val BATTERY_SAVER = booleanPreferencesKey("battery_saver")
     val SOUND_ENABLED = booleanPreferencesKey("sound_enabled")
+    val HOURLY_SPEECH_ENABLED = booleanPreferencesKey("hourly_speech_enabled")
     val KEEP_SCREEN_ON = booleanPreferencesKey("keep_screen_on")
     val TAP_COUNT = intPreferencesKey("tap_count")
   }
@@ -34,13 +35,18 @@ class ClockPreferencesRepository(private val context: Context) {
       .map { prefs ->
         val modeName = prefs[Keys.ENVIRONMENT_MODE] ?: EnvironmentMode.AUTO.name
         val mode =
-          EnvironmentMode.entries.firstOrNull { it.name == modeName } ?: EnvironmentMode.AUTO
+          when (modeName) {
+            "DAWN" -> EnvironmentMode.MORNING
+            "DAY" -> EnvironmentMode.NOON
+            else -> EnvironmentMode.entries.firstOrNull { it.name == modeName } ?: EnvironmentMode.AUTO
+          }
         ClockSettings(
           use24HourFormat = prefs[Keys.USE_24_HOUR] ?: false,
           showSeconds = prefs[Keys.SHOW_SECONDS] ?: true,
           environmentMode = mode,
           batterySaverEnabled = prefs[Keys.BATTERY_SAVER] ?: false,
           soundEnabled = prefs[Keys.SOUND_ENABLED] ?: true,
+          hourlySpeechEnabled = prefs[Keys.HOURLY_SPEECH_ENABLED] ?: true,
           keepScreenOn = prefs[Keys.KEEP_SCREEN_ON] ?: false,
           tapCount = prefs[Keys.TAP_COUNT] ?: 0,
         )
@@ -64,6 +70,10 @@ class ClockPreferencesRepository(private val context: Context) {
 
   suspend fun setSoundEnabled(enabled: Boolean) {
     context.clockDataStore.edit { it[Keys.SOUND_ENABLED] = enabled }
+  }
+
+  suspend fun setHourlySpeechEnabled(enabled: Boolean) {
+    context.clockDataStore.edit { it[Keys.HOURLY_SPEECH_ENABLED] = enabled }
   }
 
   suspend fun setKeepScreenOn(enabled: Boolean) {

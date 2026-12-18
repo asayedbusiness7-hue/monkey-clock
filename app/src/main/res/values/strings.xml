@@ -4,4 +4,8 @@
     <string name="cd_settings">Open clock settings</string>
     <string name="cd_monkey_character">Interactive cartoon monkey performing the hourly animation. Tap to trigger a reaction.</string>
     <string name="cd_return_live">Return to live clock time</string>
+    <string name="cd_speak_hour">Speak hour announcement</string>
+    <string name="cd_stop_speech">Stop hour announcement</string>
+    <string name="cd_hourly_speech_off">Hourly speech is off. Tap to enable.</string>
+    <string name="stop_speaking">Stop</string>
 </resources>

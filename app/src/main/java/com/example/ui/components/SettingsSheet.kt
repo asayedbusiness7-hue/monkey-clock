@@ -19,11 +19,15 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BatterySaver
+import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.BrightnessAuto
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.LightMode
+import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.ScreenLockPortrait
+import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.WbSunny
@@ -53,12 +57,16 @@ import com.example.model.EnvironmentMode
 @Composable
 fun SettingsBottomSheet(
   settings: ClockSettings,
+  isSpeakingAnnouncement: Boolean,
   onDismiss: () -> Unit,
   onToggle24Hour: (Boolean) -> Unit,
   onToggleShowSeconds: (Boolean) -> Unit,
   onSelectEnvironment: (EnvironmentMode) -> Unit,
   onToggleBatterySaver: (Boolean) -> Unit,
   onToggleSound: (Boolean) -> Unit,
+  onToggleHourlySpeech: (Boolean) -> Unit,
+  onSpeakHourNow: () -> Unit,
+  onStopSpeech: () -> Unit,
   onToggleKeepScreenOn: (Boolean) -> Unit,
 ) {
   val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -172,7 +180,7 @@ fun SettingsBottomSheet(
       SettingToggleRow(
         icon = Icons.Rounded.BatterySaver,
         title = "Battery Saver Mode",
-        subtitle = "Reduces animation frame rate & pauses ambient sky drift",
+        subtitle = "Reduces animation frame rate & pauses ambient background drift",
         checked = settings.batterySaverEnabled,
         testTag = "toggle_battery_saver",
         onCheckedChange = onToggleBatterySaver,
@@ -186,6 +194,48 @@ fun SettingsBottomSheet(
         testTag = "toggle_sound",
         onCheckedChange = onToggleSound,
       )
+
+      SettingToggleRow(
+        icon = Icons.Rounded.RecordVoiceOver,
+        title = "Hourly Voice Announcement",
+        subtitle = "Speaks the current hour aloud at each new hour",
+        checked = settings.hourlySpeechEnabled,
+        testTag = "toggle_hourly_speech",
+        onCheckedChange = onToggleHourlySpeech,
+      )
+
+      Surface(
+        onClick = { if (isSpeakingAnnouncement) onStopSpeech() else onSpeakHourNow() },
+        shape = RoundedCornerShape(14.dp),
+        color =
+          if (isSpeakingAnnouncement) MaterialTheme.colorScheme.errorContainer
+          else MaterialTheme.colorScheme.secondaryContainer,
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("settings_speak_stop_button"),
+      ) {
+        Row(
+          modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.Center,
+        ) {
+          Icon(
+            imageVector = if (isSpeakingAnnouncement) Icons.Rounded.Stop else Icons.Rounded.RecordVoiceOver,
+            contentDescription = null,
+            tint =
+              if (isSpeakingAnnouncement) MaterialTheme.colorScheme.onErrorContainer
+              else MaterialTheme.colorScheme.onSecondaryContainer,
+            modifier = Modifier.size(18.dp),
+          )
+          Spacer(modifier = Modifier.width(8.dp))
+          Text(
+            text = if (isSpeakingAnnouncement) "Stop Hour Announcement" else "Speak Hour Announcement Now",
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.SemiBold,
+            color =
+              if (isSpeakingAnnouncement) MaterialTheme.colorScheme.onErrorContainer
+              else MaterialTheme.colorScheme.onSecondaryContainer,
+          )
+        }
+      }
 
       SettingToggleRow(
         icon = Icons.Rounded.ScreenLockPortrait,
@@ -246,8 +296,10 @@ private fun SettingToggleRow(
 private fun iconForEnvironment(mode: EnvironmentMode): ImageVector =
   when (mode) {
     EnvironmentMode.AUTO -> Icons.Rounded.BrightnessAuto
-    EnvironmentMode.DAWN -> Icons.Rounded.WbTwilight
-    EnvironmentMode.DAY -> Icons.Rounded.WbSunny
+    EnvironmentMode.MORNING -> Icons.Rounded.WbTwilight
+    EnvironmentMode.NOON -> Icons.Rounded.WbSunny
+    EnvironmentMode.AFTERNOON -> Icons.Rounded.LightMode
     EnvironmentMode.SUNSET -> Icons.Rounded.WbTwilight
     EnvironmentMode.NIGHT -> Icons.Rounded.DarkMode
+    EnvironmentMode.LATE_NIGHT -> Icons.Rounded.Bedtime
   }

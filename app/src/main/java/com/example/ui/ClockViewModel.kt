@@ -4,13 +4,15 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.ClockPreferencesRepository
+import com.example.data.HourlySpeechSpeaker
 import com.example.data.MonkeySoundPlayer
-import com.example.model.ClockSettings
 import com.example.model.EnvironmentMode
 import com.example.model.MonkeyClockUiState
 import com.example.model.MonkeyReaction
+import com.example.model.MonkeyScenario
 import com.example.model.MonkeyScenarios
 import com.example.model.TimePeriod
+import com.example.model.buildHourlyAnnouncement
 import com.example.model.resolveTimePeriod
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -28,6 +30,7 @@ class ClockViewModel(application: Application) : AndroidViewModel(application) {
 
   private val repository = ClockPreferencesRepository(application.applicationContext)
   private val soundPlayer = MonkeySoundPlayer()
+  private val hourlySpeaker = HourlySpeechSpeaker(application.applicationContext)
   private val dateFormatter = SimpleDateFormat("EEE, MMM d", Locale.getDefault())
 
   private val _uiState = MutableStateFlow(MonkeyClockUiState())
@@ -42,15 +45,41 @@ class ClockViewModel(application: Application) : AndroidViewModel(application) {
   init {
     refreshTimeSnapshot()
     observeSettings()
+    observeSpeakingState()
     startTicker()
+  }
+
+  private fun observeSpeakingState() {
+    viewModelScope.launch {
+      hourlySpeaker.isSpeaking.collect { speaking ->
+        _uiState.update { it.copy(isSpeakingAnnouncement = speaking) }
+      }
+    }
   }
 
   private fun observeSettings() {
     viewModelScope.launch {
       repository.settingsFlow.collect { settings ->
         _uiState.update { current ->
-          val period = computeTimePeriod(current.hour24, current.previewHour12, settings.environmentMode)
-          current.copy(settings = settings, timePeriod = period)
+          val period =
+            computeTimePeriod(
+              liveHour24 = current.hour24,
+              liveMinute = current.minute,
+              previewHour12 = current.previewHour12,
+              mode = settings.environmentMode,
+            )
+          val scenario =
+            resolveActiveScenario(
+              liveHour12 = current.hour12,
+              previewHour12 = current.previewHour12,
+              mode = settings.environmentMode,
+              period = period,
+            )
+          current.copy(
+            settings = settings,
+            timePeriod = period,
+            activeScenario = scenario,
+          )
         }
       }
     }
@@ -92,12 +121,23 @@ class ClockViewModel(application: Application) : AndroidViewModel(application) {
     var hourChangedWhileLive = false
 
     _uiState.update { current ->
-      val effectiveHour12 = current.previewHour12 ?: hour12
       if (current.previewHour12 == null && current.dateLabel.isNotEmpty() && prevHour12 != hour12) {
         hourChangedWhileLive = true
       }
-      val scenario = MonkeyScenarios.forHour12(effectiveHour12)
-      val period = computeTimePeriod(hour24, current.previewHour12, current.settings.environmentMode)
+      val period =
+        computeTimePeriod(
+          liveHour24 = hour24,
+          liveMinute = minute,
+          previewHour12 = current.previewHour12,
+          mode = current.settings.environmentMode,
+        )
+      val scenario =
+        resolveActiveScenario(
+          liveHour12 = hour12,
+          previewHour12 = current.previewHour12,
+          mode = current.settings.environmentMode,
+          period = period,
+        )
       current.copy(
         hour24 = hour24,
         hour12 = hour12,
@@ -110,58 +150,82 @@ class ClockViewModel(application: Application) : AndroidViewModel(application) {
       )
     }
 
-    if (hourChangedWhileLive && !_uiState.value.settings.batterySaverEnabled) {
-      triggerReaction(MonkeyReaction.STAIR_SLIP, countAsTap = false)
+    if (hourChangedWhileLive) {
+      if (!_uiState.value.settings.batterySaverEnabled) {
+        triggerReaction(MonkeyReaction.STAIR_SLIP, countAsTap = false)
+      }
+      if (_uiState.value.settings.hourlySpeechEnabled) {
+        speakHourAnnouncement(isPreview = false)
+      }
     }
   }
 
   private fun computeTimePeriod(
     liveHour24: Int,
+    liveMinute: Int,
     previewHour12: Int?,
     mode: EnvironmentMode,
   ): TimePeriod {
     return when (mode) {
       EnvironmentMode.AUTO -> {
         if (previewHour12 == null) {
-          resolveTimePeriod(liveHour24)
+          resolveTimePeriod(liveHour24, liveMinute)
         } else {
-          // Give scenario preview a fitting natural time of day
           when (previewHour12) {
-            6, 7 -> TimePeriod.DAWN
-            in 8..11 -> TimePeriod.DAY
-            12, 1, 2, 3, 4 -> TimePeriod.DAY
-            5 -> TimePeriod.SUNSET
-            else -> resolveTimePeriod(liveHour24)
+            7, 8, 9 -> TimePeriod.MORNING
+            12, 1, 2 -> TimePeriod.NOON
+            3, 4 -> TimePeriod.AFTERNOON
+            5, 6 -> TimePeriod.SUNSET
+            10, 11 -> TimePeriod.NIGHT
+            else -> resolveTimePeriod(liveHour24, liveMinute)
           }
         }
       }
-      EnvironmentMode.DAWN -> TimePeriod.DAWN
-      EnvironmentMode.DAY -> TimePeriod.DAY
+      EnvironmentMode.MORNING -> TimePeriod.MORNING
+      EnvironmentMode.NOON -> TimePeriod.NOON
+      EnvironmentMode.AFTERNOON -> TimePeriod.AFTERNOON
       EnvironmentMode.SUNSET -> TimePeriod.SUNSET
       EnvironmentMode.NIGHT -> TimePeriod.NIGHT
+      EnvironmentMode.LATE_NIGHT -> TimePeriod.LATE_NIGHT
+    }
+  }
+
+  private fun resolveActiveScenario(
+    liveHour12: Int,
+    previewHour12: Int?,
+    mode: EnvironmentMode,
+    period: TimePeriod,
+  ): MonkeyScenario {
+    return when {
+      previewHour12 != null -> MonkeyScenarios.forHour12(previewHour12)
+      mode != EnvironmentMode.AUTO -> MonkeyScenarios.forTimePeriod(period)
+      else -> MonkeyScenarios.forHour12(liveHour12)
     }
   }
 
   fun onMonkeyTapped() {
-    val reactions =
-      listOf(
-        MonkeyReaction.TICKLE_GIGGLE,
-        MonkeyReaction.STAIR_SLIP,
-        MonkeyReaction.BANANA_TOSS,
-        MonkeyReaction.BARREL_FLIP,
-        MonkeyReaction.CHEEKY_WAVE,
-        MonkeyReaction.SURPRISE_BOOP,
-      )
+    val period = _uiState.value.timePeriod
+    val reactions = themedTapReactions(period)
     val nextReaction = reactions[reactionCycleIndex % reactions.size]
     reactionCycleIndex++
-    triggerReaction(nextReaction)
+    triggerReaction(nextReaction, customQuip = themedTapQuip(period, nextReaction))
   }
 
-  fun triggerReaction(reaction: MonkeyReaction, countAsTap: Boolean = true) {
+  fun triggerReaction(
+    reaction: MonkeyReaction,
+    countAsTap: Boolean = true,
+    customQuip: String? = null,
+  ) {
     if (reaction == MonkeyReaction.NONE) return
-    val quip = reaction.quips.random()
+    val quip = customQuip ?: reaction.quips.random()
 
-    _uiState.update { it.copy(activeReaction = reaction, speechBubbleText = quip) }
+    _uiState.update {
+      it.copy(
+        activeReaction = reaction,
+        reactionNonce = it.reactionNonce + 1,
+        speechBubbleText = quip,
+      )
+    }
 
     if (_uiState.value.settings.soundEnabled) {
       soundPlayer.playReactionSound(reaction)
@@ -171,7 +235,7 @@ class ClockViewModel(application: Application) : AndroidViewModel(application) {
       viewModelScope.launch { repository.incrementTapCount() }
     }
 
-    val durationMs = if (reaction == MonkeyReaction.STAIR_SLIP) 2350L else 1700L
+    val durationMs = if (reaction == MonkeyReaction.STAIR_SLIP) 3400L else 1750L
     reactionClearJob?.cancel()
     reactionClearJob =
       viewModelScope.launch {
@@ -182,15 +246,117 @@ class ClockViewModel(application: Application) : AndroidViewModel(application) {
     scheduleBubbleDismiss()
   }
 
+  companion object {
+    fun themedTapReactions(period: TimePeriod): List<MonkeyReaction> =
+      when (period) {
+        TimePeriod.MORNING ->
+          listOf(
+            MonkeyReaction.CHEEKY_WAVE,
+            MonkeyReaction.BANANA_TOSS,
+            MonkeyReaction.TICKLE_GIGGLE,
+            MonkeyReaction.STAIR_SLIP,
+          )
+        TimePeriod.NOON ->
+          listOf(
+            MonkeyReaction.BARREL_FLIP,
+            MonkeyReaction.BANANA_TOSS,
+            MonkeyReaction.SURPRISE_BOOP,
+            MonkeyReaction.STAIR_SLIP,
+          )
+        TimePeriod.AFTERNOON ->
+          listOf(
+            MonkeyReaction.BANANA_TOSS,
+            MonkeyReaction.STAIR_SLIP,
+            MonkeyReaction.BARREL_FLIP,
+            MonkeyReaction.TICKLE_GIGGLE,
+          )
+        TimePeriod.SUNSET ->
+          listOf(
+            MonkeyReaction.BARREL_FLIP,
+            MonkeyReaction.CHEEKY_WAVE,
+            MonkeyReaction.TICKLE_GIGGLE,
+            MonkeyReaction.STAIR_SLIP,
+          )
+        TimePeriod.NIGHT ->
+          listOf(
+            MonkeyReaction.SURPRISE_BOOP,
+            MonkeyReaction.BARREL_FLIP,
+            MonkeyReaction.CHEEKY_WAVE,
+            MonkeyReaction.BANANA_TOSS,
+          )
+        TimePeriod.LATE_NIGHT ->
+          listOf(
+            MonkeyReaction.TICKLE_GIGGLE,
+            MonkeyReaction.SURPRISE_BOOP,
+            MonkeyReaction.CHEEKY_WAVE,
+            MonkeyReaction.STAIR_SLIP,
+          )
+      }
+
+    private fun themedTapQuip(period: TimePeriod, reaction: MonkeyReaction): String {
+      if (reaction == MonkeyReaction.STAIR_SLIP) return reaction.quips.random()
+      return when (period) {
+        TimePeriod.MORNING ->
+          listOf(
+            "Good morning! Careful with my coconut brew!",
+            "Sunrise stretch! Ready for a beach walk!",
+            "Hee-hee! Early bird gets the banana!",
+          ).random()
+        TimePeriod.NOON ->
+          listOf(
+            "Splash flip! Best lagoon day ever!",
+            "Catch that wave! Shades holding tight!",
+            "Ahoy, captain monkey sailing through noon!",
+          ).random()
+        TimePeriod.AFTERNOON ->
+          listOf(
+            "Jungle spin! Watch out for that waterfall!",
+            "Potassium boost! Off to the next vine!",
+            "Hee-hee! Cliff-jumping tickles!",
+          ).random()
+        TimePeriod.SUNSET ->
+          listOf(
+            "Golden-hour canopy flip!",
+            "Swinging high in the sunset glow!",
+            "Ooh! Feel that warm sunset breeze!",
+          ).random()
+        TimePeriod.NIGHT ->
+          listOf(
+            "Boop! Caught a shooting star sparkle!",
+            "Moonbeam flip under the starry sky!",
+            "I see a banana constellation up there!",
+          ).random()
+        TimePeriod.LATE_NIGHT ->
+          listOf(
+            "Hehe... gentle midnight tickles... zZz",
+            "Boop! Don't wake the palm trees!",
+            "Cozy night-light hug!",
+          ).random()
+      }
+    }
+  }
+
   fun selectPreviewHour(hour12: Int?) {
     val currentHour = _uiState.value.activeScenario.hour12
     val targetHour = hour12 ?: _uiState.value.hour12
     val changedScenario = currentHour != targetHour || _uiState.value.isPreviewing != (hour12 != null)
 
     _uiState.update { current ->
-      val scenario = MonkeyScenarios.forHour12(targetHour)
+      val period =
+        computeTimePeriod(
+          liveHour24 = current.hour24,
+          liveMinute = current.minute,
+          previewHour12 = hour12,
+          mode = current.settings.environmentMode,
+        )
+      val scenario =
+        resolveActiveScenario(
+          liveHour12 = current.hour12,
+          previewHour12 = hour12,
+          mode = current.settings.environmentMode,
+          period = period,
+        )
       val quip = if (hour12 != null) scenario.quips.firstOrNull() else "Back to live monkey time!"
-      val period = computeTimePeriod(current.hour24, hour12, current.settings.environmentMode)
       current.copy(
         previewHour12 = hour12,
         activeScenario = scenario,
@@ -204,22 +370,11 @@ class ClockViewModel(application: Application) : AndroidViewModel(application) {
       soundPlayer.playScenarioSwitchChime(hour12)
     }
     scheduleBubbleDismiss()
-  }
-
-  fun showScenarioQuip() {
-    val scenario = _uiState.value.activeScenario
-    val quip = scenario.quips.random()
-    _uiState.update { it.copy(speechBubbleText = quip) }
-    scheduleBubbleDismiss()
-  }
-
-  private fun scheduleBubbleDismiss() {
-    bubbleClearJob?.cancel()
-    bubbleClearJob =
-      viewModelScope.launch {
-        delay(3200L)
-        _uiState.update { it.copy(speechBubbleText = null) }
-      }
+    if (hour12 != null && changedScenario && _uiState.value.settings.hourlySpeechEnabled) {
+      speakHourAnnouncement(isPreview = true)
+    } else if (hour12 == null) {
+      stopHourlySpeech()
+    }
   }
 
   fun setUse24Hour(enabled: Boolean) {
@@ -231,7 +386,61 @@ class ClockViewModel(application: Application) : AndroidViewModel(application) {
   }
 
   fun setEnvironmentMode(mode: EnvironmentMode) {
+    _uiState.update { current ->
+      val updatedSettings = current.settings.copy(environmentMode = mode)
+      val period =
+        computeTimePeriod(
+          liveHour24 = current.hour24,
+          liveMinute = current.minute,
+          previewHour12 = null,
+          mode = mode,
+        )
+      val scenario =
+        resolveActiveScenario(
+          liveHour12 = current.hour12,
+          previewHour12 = null,
+          mode = mode,
+          period = period,
+        )
+      val quip =
+        when (mode) {
+          EnvironmentMode.AUTO -> "Synced to live time!"
+          EnvironmentMode.MORNING -> "Strolling the sunrise beach with coconut brew!"
+          EnvironmentMode.NOON -> "Setting sail across the turquoise lagoon!"
+          EnvironmentMode.AFTERNOON -> "Bouncing from the rocky hill to the waterfall!"
+          EnvironmentMode.SUNSET -> "Swinging & bouncing from palm to palm!"
+          EnvironmentMode.NIGHT -> "Moon-jumping under the starry sky!"
+          EnvironmentMode.LATE_NIGHT -> "Quiet midnight tiptoe... zZz"
+        }
+      current.copy(
+        previewHour12 = null,
+        settings = updatedSettings,
+        timePeriod = period,
+        activeScenario = scenario,
+        speechBubbleText = quip,
+      )
+    }
+    if (_uiState.value.settings.soundEnabled) {
+      soundPlayer.playScenarioSwitchChime(_uiState.value.activeScenario.hour12)
+    }
+    scheduleBubbleDismiss()
     viewModelScope.launch { repository.setEnvironmentMode(mode) }
+  }
+
+  fun cycleEnvironmentMode() {
+    val entries = EnvironmentMode.entries
+    val currentIdx = entries.indexOf(_uiState.value.settings.environmentMode)
+    val nextMode = entries[(currentIdx + 1) % entries.size]
+    setEnvironmentMode(nextMode)
+  }
+
+  private fun scheduleBubbleDismiss(durationMs: Long = 2800L) {
+    bubbleClearJob?.cancel()
+    bubbleClearJob =
+      viewModelScope.launch {
+        delay(durationMs)
+        _uiState.update { it.copy(speechBubbleText = null) }
+      }
   }
 
   fun setBatterySaver(enabled: Boolean) {
@@ -245,7 +454,52 @@ class ClockViewModel(application: Application) : AndroidViewModel(application) {
     viewModelScope.launch { repository.setSoundEnabled(enabled) }
   }
 
+  fun setHourlySpeechEnabled(enabled: Boolean) {
+    if (!enabled) {
+      stopHourlySpeech()
+    }
+    viewModelScope.launch { repository.setHourlySpeechEnabled(enabled) }
+  }
+
+  fun announceCurrentHour(forceEnableIfOff: Boolean = false) {
+    val state = _uiState.value
+    if (forceEnableIfOff && !state.settings.hourlySpeechEnabled) {
+      viewModelScope.launch { repository.setHourlySpeechEnabled(true) }
+    }
+    speakHourAnnouncement(isPreview = state.isPreviewing)
+  }
+
+  fun stopHourlySpeech() {
+    hourlySpeaker.stop()
+    _uiState.update { it.copy(isSpeakingAnnouncement = false) }
+  }
+
+  private fun speakHourAnnouncement(isPreview: Boolean) {
+    val state = _uiState.value
+    val targetHour24 =
+      if (isPreview && state.previewHour12 != null) state.previewHour12 else state.hour24
+    val targetHour12 =
+      if (isPreview && state.previewHour12 != null) state.previewHour12 else state.hour12
+    val announcement =
+      buildHourlyAnnouncement(
+        hour24 = targetHour24,
+        hour12 = targetHour12,
+        isAm = state.isAm,
+        use24HourFormat = state.settings.use24HourFormat,
+        scenario = state.activeScenario,
+        isPreview = isPreview,
+      )
+    _uiState.update { it.copy(speechBubbleText = announcement) }
+    scheduleBubbleDismiss(durationMs = 5200L)
+    hourlySpeaker.speak(announcement)
+  }
+
   fun setKeepScreenOn(enabled: Boolean) {
     viewModelScope.launch { repository.setKeepScreenOn(enabled) }
+  }
+
+  override fun onCleared() {
+    hourlySpeaker.shutdown()
+    super.onCleared()
   }
 }

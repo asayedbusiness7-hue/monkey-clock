@@ -1,18 +1,35 @@
 package com.example.model
 
-enum class TimePeriod(val label: String) {
-  DAWN("Dawn"),
-  DAY("Daylight"),
-  SUNSET("Sunset"),
-  NIGHT("Night"),
+enum class ThemeMotionStyle {
+  BEACH_WALK,
+  LAGOON_SAIL,
+  HILL_JUMP,
+  TREE_BOUNCE,
+  STAR_MOON_JUMP,
+  COZY_SLEEPWALK,
+}
+
+enum class TimePeriod(
+  val label: String,
+  val sceneActivity: String,
+  val motionStyle: ThemeMotionStyle,
+) {
+  MORNING("Morning", "Sunrise Beach Walk", ThemeMotionStyle.BEACH_WALK),
+  NOON("Noon", "Lagoon Sail", ThemeMotionStyle.LAGOON_SAIL),
+  AFTERNOON("Afternoon", "Hill & Vine Swing", ThemeMotionStyle.HILL_JUMP),
+  SUNSET("Sunset", "Tree Vine Swing", ThemeMotionStyle.TREE_BOUNCE),
+  NIGHT("Night", "Moonlit Vine & Jump", ThemeMotionStyle.STAR_MOON_JUMP),
+  LATE_NIGHT("Late Night", "Midnight Tiptoe", ThemeMotionStyle.COZY_SLEEPWALK),
 }
 
 enum class EnvironmentMode(val label: String) {
   AUTO("Auto"),
-  DAWN("Dawn"),
-  DAY("Day"),
+  MORNING("Morning"),
+  NOON("Noon"),
+  AFTERNOON("Afternoon"),
   SUNSET("Sunset"),
   NIGHT("Night"),
+  LATE_NIGHT("Late Night"),
 }
 
 enum class MonkeyScenarioId(val hour12: Int) {
@@ -163,14 +180,30 @@ object MonkeyScenarios {
     val normalized = ((hour12 - 1).mod(12)) + 1
     return all.first { it.hour12 == normalized }
   }
+
+  fun forTimePeriod(period: TimePeriod): MonkeyScenario {
+    val hour =
+      when (period) {
+        TimePeriod.MORNING -> 7 // Coconut Espresso + Sunrise Beach Walk
+        TimePeriod.NOON -> 2 // Cool Shades Chill + Lagoon Sail
+        TimePeriod.AFTERNOON -> 1 // Banana Juggler + Hill & Cliff Jump
+        TimePeriod.SUNSET -> 3 // Vine Acrobat + Palm Tree Bounce
+        TimePeriod.NIGHT -> 11 // Cosmic Stargazer + Moonbeam Star-Jump
+        TimePeriod.LATE_NIGHT -> 11 // Cozy Nightcap + Midnight Tiptoe
+      }
+    return forHour12(hour)
+  }
 }
 
-fun resolveTimePeriod(hour24: Int): TimePeriod {
-  return when (hour24) {
-    in 5..7 -> TimePeriod.DAWN
-    in 8..16 -> TimePeriod.DAY
-    in 17..19 -> TimePeriod.SUNSET
-    else -> TimePeriod.NIGHT
+fun resolveTimePeriod(hour24: Int, minute: Int = 0): TimePeriod {
+  val totalMinutes = hour24.coerceIn(0, 23) * 60 + minute.coerceIn(0, 59)
+  return when (totalMinutes) {
+    in (5 * 60)..(10 * 60 + 59) -> TimePeriod.MORNING
+    in (11 * 60)..(14 * 60 + 59) -> TimePeriod.NOON
+    in (15 * 60)..(17 * 60 + 29) -> TimePeriod.AFTERNOON
+    in (17 * 60 + 30)..(19 * 60 + 29) -> TimePeriod.SUNSET
+    in (19 * 60 + 30)..(23 * 60 + 59) -> TimePeriod.NIGHT
+    else -> TimePeriod.LATE_NIGHT
   }
 }
 
@@ -180,6 +213,7 @@ data class ClockSettings(
   val environmentMode: EnvironmentMode = EnvironmentMode.AUTO,
   val batterySaverEnabled: Boolean = false,
   val soundEnabled: Boolean = true,
+  val hourlySpeechEnabled: Boolean = true,
   val keepScreenOn: Boolean = false,
   val tapCount: Int = 0,
 )
@@ -193,11 +227,37 @@ data class MonkeyClockUiState(
   val dateLabel: String = "",
   val previewHour12: Int? = null,
   val activeScenario: MonkeyScenario = MonkeyScenarios.forHour12(12),
-  val timePeriod: TimePeriod = TimePeriod.DAY,
+  val timePeriod: TimePeriod = TimePeriod.NOON,
   val activeReaction: MonkeyReaction = MonkeyReaction.NONE,
+  val reactionNonce: Int = 0,
   val speechBubbleText: String? = null,
+  val isSpeakingAnnouncement: Boolean = false,
   val settings: ClockSettings = ClockSettings(),
 ) {
   val isPreviewing: Boolean
     get() = previewHour12 != null
+}
+
+fun buildHourlyAnnouncement(
+  hour24: Int,
+  hour12: Int,
+  isAm: Boolean,
+  use24HourFormat: Boolean,
+  scenario: MonkeyScenario,
+  isPreview: Boolean = false,
+): String {
+  val normalized12 = ((hour12 - 1).mod(12)) + 1
+  val timePhrase =
+    when {
+      isPreview -> "$normalized12 o'clock"
+      use24HourFormat -> "${hour24.coerceIn(0, 23)} o'clock"
+      hour24 == 0 -> "midnight, 12 o'clock"
+      hour24 == 12 -> "noon, 12 o'clock"
+      isAm -> "$normalized12 o'clock in the morning"
+      hour24 in 12..16 -> "$normalized12 o'clock in the afternoon"
+      else -> "$normalized12 o'clock in the evening"
+    }
+  val quip = scenario.quips.firstOrNull().orEmpty()
+  val prefix = if (isPreview) "Previewing $timePhrase." else "It is $timePhrase."
+  return "$prefix ${scenario.title}! $quip".trim()
 }
