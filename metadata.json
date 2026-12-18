@@ -1,0 +1,6 @@
+{
+  "name": "Monkey O'Clock",
+  "description": "Playful offline cartoon monkey clock with 12 hourly animated scenarios, interactive reactions, automatic day and night jungle environments, and battery-friendly modes.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
